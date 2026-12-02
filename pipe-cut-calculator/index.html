@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>파이프 본수 계산기</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f5;color:#19372e;font:16px/1.55 system-ui,sans-serif}main{max-width:1060px;margin:auto;padding:42px 20px}h1{font-size:clamp(32px,5vw,48px);letter-spacing:-.05em;margin:0}h2{font-size:22px;margin:0 0 16px}h3{font-size:17px;margin:22px 0 8px}p{margin:7px 0 18px}article{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}form,section{border:1px solid #d8e6df;border-radius:18px;background:white;padding:24px}label{display:block;margin:12px 0 4px;font-weight:650}input,select,button{min-width:0;padding:10px;border:1px solid #afc4b9;border-radius:8px;font:inherit}input,select{width:100%}button{cursor:pointer;background:#eff6f1;color:#145641}button[type=submit]{background:#096e54;color:white;border-color:#096e54;flex:1}.row,.head{display:grid;grid-template-columns:1fr 1fr 40px;gap:8px;margin:7px 0}.head,small{font-size:14px}.actions{display:flex;gap:8px;margin-top:18px}.num{font-size:36px;color:#086b51}li{padding:9px 0;border-top:1px solid #e2ebe6;overflow-wrap:anywhere}ol{padding-left:25px}#error{color:#923728}#custom{margin-top:8px}@media(max-width:720px){article{grid-template-columns:1fr}main{padding:24px 12px}form,section{padding:18px}}
+</style></head><body><main><h1>파이프 본수 계산기</h1><p>길이와 대당 수량을 입력해 구매할 원자재와 본별 절단 계획을 확인하세요.</p><article><form id="form"><h2>절단 조건</h2>
+<label for="stock">원자재 한 본의 길이</label><select id="stock"><option value="6">6m (기본)</option><option value="8">8m</option><option value="12">12m</option><option value="custom">직접 입력 (m)</option></select><input id="custom" aria-label="원자재 길이 (m)" placeholder="길이 (m)" type="number" step=".001" min=".001" hidden disabled required>
+<label for="kerf">조각 사이 절단 손실 (mm)</label><input id="kerf" type="number" min="0" step="1" value="0" required>
+<label for="units">제작 대수</label><input id="units" type="number" min="1" step="1" value="1" required>
+<h3>필요한 파이프</h3><div class="head"><span>길이 (mm)</span><span>대당 수량 (개)</span></div><div id="rows"></div><small>마지막 줄에 길이를 입력하면 다음 줄이 생깁니다.</small>
+<div class="actions"><button type="submit">필요 본수 계산</button><button id="reset-button" type="button">초기화</button></div><div id="error" role="alert"></div></form>
+<section aria-live="polite"><h2>계산 결과</h2><p id="empty">절단 조건을 입력하고 계산 버튼을 눌러 주세요.</p><div id="result" hidden><b>대당 필요 본수 (자투리 제외)</b><div class="num"><strong id="average"></strong> 본</div><small>조각과 절단 손실의 길이를 합산해 소수 첫째 자리까지 올림합니다.</small><h3>총 구매 본수</h3><strong class="num" id="total"></strong> 본<p id="status"></p><p id="metrics"></p><h3>본별 절단 계획</h3><ol id="plan"></ol></div></section></article></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString('ko-KR');
+function invalidate(){el('result').hidden=true;el('empty').hidden=false;el('error').textContent='';}
+function addRow(length='',quantity=1){
+  const row=document.createElement('div');row.className='row';
+  row.innerHTML='<input aria-label="필요 길이 (mm)" type="number" step="1" min="1" placeholder="예: 2400" required><input aria-label="대당 수량" type="number" step="1" min="1" required><button type="button" aria-label="행 삭제">×</button>';
+  const [l,q,remove]=row.children;l.value=length;q.value=quantity;
+  remove.onclick=()=>{row.remove();if(!el('rows').lastElementChild || el('rows').lastElementChild.firstElementChild.value)addRow();invalidate();};
+  const sync = () => {
+    const hasLength = l.value !== '' || l.validity.badInput;
+    l.required = hasLength || q.value !== '1';
+    q.required = hasLength;
+    if (row === el('rows').lastElementChild && l.value !== '' && l.validity.valid) addRow();
+  };
+  el('rows').append(row);
+  row.addEventListener('input',sync);
+  l.required = length !== '';
+  q.required = length !== '';
+  return l;
+}
+function pack(lengths,stock,kerf){
+  // Each occupied bar has one fewer gap than pieces.
+  const weights=lengths.map(n=>n+kerf),cap=stock+kerf,bins=[],space=[];
+  for(const w of weights){
+    let best=-1;
+    for(let i=0;i<space.length;i++)if(space[i]>=w&&(best<0||space[i]<space[best]))best=i;
+    if(best<0){best=bins.length;bins.push([]);space.push(cap);}
+    bins[best].push(w-kerf);space[best]-=w;
+  }
+  const lower=Math.ceil(weights.reduce((s,w)=>s+w,0)/cap);
+  if(bins.length===lower)return {bins,optimal:true};
+  if(lengths.length>35)return {bins,optimal:false};
+  const end=performance.now()+650;
+  for(let limit=lower;limit<bins.length;limit++){
+    const free=Array(limit).fill(cap),groups=free.map(()=>[]);
+    function fit(k){
+      if(k===weights.length)return true;
+      if(performance.now()>end)return null;
+      const tried=new Set();
+      for(let i=0;i<limit;i++){
+        const before=free[i];
+        if(before<weights[k]||tried.has(before))continue;
+        tried.add(before);free[i]-=weights[k];groups[i].push(lengths[k]);
+        const success=fit(k+1);if(success!==false)return success;
+        free[i]=before;groups[i].pop();if(before===cap)break;
+      }
+      return false;
+    }
+    const found=fit(0);if(found===null)return {bins,optimal:false};if(found)return {bins:groups.filter(g=>g.length),optimal:true};
+  }
+  return {bins,optimal:true};
+}
+el('form').oninput=invalidate;
+el('stock').onchange=()=>{el('custom').hidden=el('custom').disabled=el('stock').value!=='custom';invalidate();};
+
+el('reset-button').onclick=()=>{el('form').reset();el('stock').onchange();el('rows').replaceChildren();addRow();};
+el('form').onsubmit=e=>{
+  e.preventDefault();invalidate();
+  const m=Number(el('stock').value==='custom'?el('custom').value:el('stock').value), stock=Math.round(m*1000);
+  const units=Number(el('units').value),kerf=Number(el('kerf').value),lengths=[];
+  for(const row of el('rows').children){
+    if(row.children[0].value==='' && row.children[1].value==='1')continue;
+    const length=Number(row.children[0].value),qty=Number(row.children[1].value)*units;
+    if(length>stock){el('error').textContent=fmt(length)+'mm 조각은 원자재 한 본보다 깁니다.';return;}
+    if(qty+lengths.length>500){el('error').textContent='전체 조각 수를 500개 이하로 입력해 주세요.';return;}
+    for(let i=0;i<qty;i++)lengths.push(length);
+  }
+  if(!lengths.length){el('error').textContent='필요한 길이를 한 줄 이상 입력해 주세요.';return;}
+  lengths.sort((a,b)=>b-a);
+  const {bins,optimal}=pack(lengths,stock,kerf);
+  const pieces=lengths.reduce((s,n)=>s+n,0),used=pieces+(lengths.length-bins.length)*kerf;
+  el('average').textContent=(Math.ceil(used*10/(stock*units))/10).toFixed(1);
+  el('total').textContent=fmt(bins.length);el('status').textContent=optimal?'최소 본수를 확인했습니다.':'빠른 배치 결과입니다. 더 적은 본수로 절단할 수 있습니다.';
+  el('metrics').textContent='전체 '+fmt(lengths.length)+'조각 · 조각 길이 '+fmt(pieces)+'mm · 남는 자투리 합계 '+fmt(bins.length*stock-used)+'mm';
+  el('plan').replaceChildren();
+  bins.forEach((g,i)=>{const li=document.createElement('li'),line=document.createElement('small');const consumed=g.reduce((s,n)=>s+n,0)+(g.length-1)*kerf;
+    li.append((i+1)+'번 본 · '+g.map(fmt).join(' + ')+'mm',document.createElement('br'));line.textContent='사용 '+fmt(consumed)+'mm · 남는 자투리 '+fmt(stock-consumed)+'mm';li.append(line);el('plan').append(li);
+  });
+  el('empty').hidden=true;el('result').hidden=false;
+};
+addRow(2400,3);addRow(1800,2);addRow();
+</script></body></html>
